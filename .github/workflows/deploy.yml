@@ -17,6 +17,6 @@ jobs:
       target: coolify
       deploy-runs-on: self-hosted
       coolify-url: http://100.91.219.76:8000
-      coolify-app: COOLIFY_APP_UUID
-      health-url: http://salon3.100.91.219.76.sslip.io/health/
+      coolify-app: byumd0elxi7ow57lpuun65fk
+      health-url: http://100.91.219.76:18130/health/
     secrets: inherit

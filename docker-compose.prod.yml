@@ -1,7 +1,8 @@
 # Прод в Coolify (server1). Образы собирает GitHub Actions (cicd-kit) и кладёт в GHCR с тегом = SHA коммита.
 # CD через API Coolify меняет переменную TAG и перезапускает деплой; при неудаче возвращает прошлый TAG.
 # Пароль БД и секрет Django Coolify генерирует сам (SERVICE_PASSWORD_* / SERVICE_BASE64_*).
-# Домен назначается сервису frontend в Coolify; nginx во frontend проксирует /api, /admin, /health на backend.
+# Traefik на server1 слушает только внутренний IP, поэтому frontend опубликован на порту 18130 (проверен: свободен).
+# Сайт: http://100.91.219.76:18130 ; nginx во frontend проксирует /api, /admin, /health на backend.
 services:
   postgres:
     image: postgres:16-alpine
@@ -47,6 +48,8 @@ services:
   frontend:
     image: ghcr.io/maggich/salon3-client:${TAG:-latest}
     restart: unless-stopped
+    ports:
+      - "18130:80"
     depends_on:
       backend:
         condition: service_healthy
