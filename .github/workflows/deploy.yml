@@ -1,0 +1,115 @@
+name: CD — Build, Scan & Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/salon-backend
+  FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/salon-frontend
+
+jobs:
+  build-and-push:
+    name: Build, Trivy Scan & Push to GHCR
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.sha_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set image tag from commit SHA
+        id: meta
+        run: |
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "owner=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build backend image for Trivy scan
+        uses: docker/build-push-action@v6
+        with:
+          context: ./salon
+          file: ./backend/Dockerfile
+          load: true
+          tags: ghcr.io/${{ steps.meta.outputs.owner }}/salon-backend:${{ steps.meta.outputs.sha_tag }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Scan backend image with Trivy (CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ghcr.io/${{ steps.meta.outputs.owner }}/salon-backend:${{ steps.meta.outputs.sha_tag }}
+          format: table
+          exit-code: "1"
+          severity: CRITICAL
+
+      - name: Build frontend image for Trivy scan
+        uses: docker/build-push-action@v6
+        with:
+          context: ./client
+          file: ./frontend/Dockerfile
+          load: true
+          build-args: |
+            REACT_APP_API_URL=/api
+          tags: ghcr.io/${{ steps.meta.outputs.owner }}/salon-frontend:${{ steps.meta.outputs.sha_tag }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Scan frontend image with Trivy (CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ghcr.io/${{ steps.meta.outputs.owner }}/salon-frontend:${{ steps.meta.outputs.sha_tag }}
+          format: table
+          exit-code: "1"
+          severity: CRITICAL
+
+      - name: Push backend and frontend images to GHCR
+        run: |
+          docker push "ghcr.io/${{ steps.meta.outputs.owner }}/salon-backend:${{ steps.meta.outputs.sha_tag }}"
+          docker push "ghcr.io/${{ steps.meta.outputs.owner }}/salon-frontend:${{ steps.meta.outputs.sha_tag }}"
+
+  deploy:
+    name: Deploy to Ubuntu VPS
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          envs: GHCR_TOKEN,GHCR_USER,IMAGE_TAG,APP_DIR
+          script: |
+            set -euo pipefail
+            APP_DIR="${APP_DIR:-/opt/salon}"
+            cd "$APP_DIR"
+            echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+            chmod +x ./deploy/deploy.sh
+            ./deploy/deploy.sh "${IMAGE_TAG}"
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GHCR_USER: ${{ github.repository_owner }}
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          APP_DIR: /opt/salon
